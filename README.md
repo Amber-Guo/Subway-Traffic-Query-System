@@ -91,8 +91,9 @@ flowchart LR
 - **protobuf / gtfs-realtime-bindings** — 解析 GTFS-Realtime 二进制消息
 - **Redis 7** — Stream 消息队列 + 查询缓存
 - **PostgreSQL 16** — 数据持久化存储
-- **psycopg2 / SQLAlchemy** — PostgreSQL 驱动与初始化
+- **psycopg2** — PostgreSQL 驱动
 - **Docker / docker-compose** — 基础设施与部署
+- **GitHub Actions** — CI 自动测试（`.github/workflows/ci.yml`）
 
 ---
 
@@ -288,8 +289,11 @@ make compile     # 编译检查所有 Python 文件
 - [ ] 增加 TripUpdates / ServiceAlerts 数据类型的采集与查询
 - [ ] 基于经纬度的实时地图可视化
 - [ ] 查询接口接入 Swagger/OpenAPI 文档
-- [ ] 增加 CI（GitHub Actions）自动测试
 - [ ] 消息补偿机制：消费失败消息重试与死信队列
+- [ ] 接入真实 MTA 数据后的集成测试（需要 API Key 与 Redis/PostgreSQL 环境）
+
+> ✅ CI 已内置：推送或提 PR 时，GitHub Actions 会自动在 Python 3.10/3.11/3.12
+> 上运行单元测试（见 `.github/workflows/ci.yml`）。
 
 ---
 
