@@ -1,4 +1,4 @@
-# 🚇 地铁交通状况查询系统 / Subway Traffic Query System
+#  地铁交通状况查询系统 / Subway Traffic Query System
 
 一个基于**微服务架构**的纽约地铁（MTA）实时交通状况查询系统。系统从 MTA 官方
 GTFS-Realtime 接口获取实时车辆数据，通过 **Redis Stream** 消息队列解耦生产者与消费者，
@@ -14,22 +14,22 @@ GTFS-Realtime 接口获取实时车辆数据，通过 **Redis Stream** 消息队
 
 ---
 
-## ✨ 核心特性 / Key Features
+##  核心特性 / Key Features
 
 | 特性 | 说明 |
 | --- | --- |
-| 🧩 微服务架构 | Producer / Consumer / Query API 三个服务职责分离，模块化、易扩展、易维护 |
-| 📡 实时数据采集 | Python 数据生产者抓取 MTA GTFS-Realtime 接口，解析二进制 Protocol Buffer 消息 |
-| 🔄 异步解耦 | Redis Stream 作为高性能消息队列，实现生产者和消费者之间的异步通信 |
-| 🗄️ 数据持久化 | Flask 消费者服务持续消费 Redis Stream 消息，将地铁信息（trip_id、route_id、timestamp 等）写入 PostgreSQL |
-| ⚡ 缓存加速 | Query API 使用 Redis 缓存高频查询结果，降低查询延迟、减轻数据库压力 |
-| 🖥️ 可视化仪表盘 | 内置 Web 仪表盘（`/ui`），实时展示车辆位置、线路与运行状态 |
-| 🐳 容器化部署 | docker-compose 一键启动 PostgreSQL + Redis，可选一键启动全部服务 |
-| 📦 开箱即用 | 环境变量集中配置、Makefile 快捷命令、pytest 单元测试 |
+|  微服务架构 | Producer / Consumer / Query API 三个服务职责分离，模块化、易扩展、易维护 |
+|  实时数据采集 | Python 数据生产者抓取 MTA GTFS-Realtime 接口，解析二进制 Protocol Buffer 消息 |
+|  异步解耦 | Redis Stream 作为高性能消息队列，实现生产者和消费者之间的异步通信 |
+|  数据持久化 | Flask 消费者服务持续消费 Redis Stream 消息，将地铁信息（trip_id、route_id、timestamp 等）写入 PostgreSQL |
+|  缓存加速 | Query API 使用 Redis 缓存高频查询结果，降低查询延迟、减轻数据库压力 |
+|  可视化仪表盘 | 内置 Web 仪表盘（`/ui`），实时展示车辆位置、线路与运行状态 |
+|  容器化部署 | docker-compose 一键启动 PostgreSQL + Redis，可选一键启动全部服务 |
+|  开箱即用 | 环境变量集中配置、Makefile 快捷命令、pytest 单元测试 |
 
 ---
 
-## 🏗️ 系统架构 / Architecture
+##  系统架构 / Architecture
 
 ```
                     ┌─────────────────────────────────────────────────────┐
@@ -83,7 +83,7 @@ flowchart LR
 
 ---
 
-## 🛠️ 技术栈 / Tech Stack
+##  技术栈 / Tech Stack
 
 - **Python 3.10+** — 全部服务使用 Python 开发
 - **Flask** — Consumer 与 Query API 的 Web 框架
@@ -97,7 +97,7 @@ flowchart LR
 
 ---
 
-## 📁 项目结构 / Project Structure
+##  项目结构 / Project Structure
 
 ```
 subway-traffic-query-system/
@@ -133,7 +133,7 @@ subway-traffic-query-system/
 
 ---
 
-## 🚀 快速开始 / Quick Start
+##  快速开始 / Quick Start
 
 ### 0. 环境要求 / Prerequisites
 
@@ -195,7 +195,7 @@ python -m consumer_service.app
 python -m query_service.app
 ```
 
-> 💡 快速验证：先执行 `python -m data_producer.producer --once` 拉取一批数据，
+>  快速验证：先执行 `python -m data_producer.producer --once` 拉取一批数据，
 > 再查看 `python scripts/read_stream.py` 确认消息已进入 Redis Stream。
 
 ### 5. 验证 / Verify
@@ -209,7 +209,7 @@ python -m query_service.app
 | http://localhost:5001/health | 消费者服务健康检查 |
 | http://localhost:5001/status | 消费者工作线程状态 |
 
-### 🐳 一键容器化运行 / Run everything in Docker
+###  一键容器化运行 / Run everything in Docker
 
 ```bash
 docker compose --profile app up -d --build
@@ -221,7 +221,7 @@ docker compose --profile app up -d --build
 
 ---
 
-## 📖 API 参考 / API Reference
+##  API 参考 / API Reference
 
 完整文档见 [docs/api.md](docs/api.md)。常用端点示例：
 
@@ -244,7 +244,7 @@ curl "http://localhost:5000/api/v1/stats"
 
 ---
 
-## ⚙️ 配置说明 / Configuration
+##  配置说明 / Configuration
 
 所有配置通过环境变量管理（参见 [.env.example](.env.example)），核心变量：
 
@@ -261,7 +261,7 @@ curl "http://localhost:5000/api/v1/stats"
 
 ---
 
-## 🧪 测试 / Testing
+##  测试 / Testing
 
 ```bash
 make test        # 等价于: python -m pytest -v
@@ -273,7 +273,7 @@ make compile     # 编译检查所有 Python 文件
 
 ---
 
-## 🔧 常见问题 / Troubleshooting
+##  常见问题 / Troubleshooting
 
 - **Producer 报 `HTTPError: 403`**：MTA 部分接口需要 API Key，在 `.env` 中配置 `MTA_API_KEY`。
 - **Consumer 启动后没有数据入库**：确认 Producer 已在运行，并调用
@@ -284,7 +284,7 @@ make compile     # 编译检查所有 Python 文件
 
 ---
 
-## 🗺️ 后续规划 / Roadmap
+##  后续规划 / Roadmap
 
 - [ ] 增加 TripUpdates / ServiceAlerts 数据类型的采集与查询
 - [ ] 基于经纬度的实时地图可视化
@@ -292,12 +292,12 @@ make compile     # 编译检查所有 Python 文件
 - [ ] 消息补偿机制：消费失败消息重试与死信队列
 - [ ] 接入真实 MTA 数据后的集成测试（需要 API Key 与 Redis/PostgreSQL 环境）
 
-> ✅ CI 已内置：推送或提 PR 时，GitHub Actions 会自动在 Python 3.10/3.11/3.12
+>  CI 已内置：推送或提 PR 时，GitHub Actions 会自动在 Python 3.10/3.11/3.12
 > 上运行单元测试（见 `.github/workflows/ci.yml`）。
 
 ---
 
-## 📄 许可证 / License
+##  许可证 / License
 
 [MIT](LICENSE)
 
