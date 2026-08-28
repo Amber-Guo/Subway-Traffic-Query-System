@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+venv
+venv_wsl
+__pycache__
+*.pyc
+.pytest_cache
+tests
+docs
+scripts
+Dockerfile
+docker-compose*.yml
+Makefile
+README.md
+LICENSE

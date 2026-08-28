@@ -1,0 +1,9 @@
+# Runtime dependencies for the Subway Traffic Query System
+requests>=2.31
+redis>=5.0
+psycopg2-binary>=2.9
+flask>=3.0
+flask-cors>=4.0
+python-dotenv>=1.0
+gtfs-realtime-bindings>=1.0
+protobuf>=4.25,<6

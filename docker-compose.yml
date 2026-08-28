@@ -1,0 +1,129 @@
+# =============================================================
+# Subway Traffic Query System — infrastructure + optional app stack
+# =============================================================
+# Usage:
+#   docker compose up -d                 # start PostgreSQL + Redis only
+#   docker compose --profile app up -d --build   # start everything
+#
+# Environment values are substituted from your local `.env` file
+# (see .env.example); sensible defaults are provided.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: subway-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-subway_db}
+      POSTGRES_USER: ${POSTGRES_USER:-subway_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-subway_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-subway_user} -d ${POSTGRES_DB:-subway_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: subway-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------
+  # Application services (opt-in via `--profile app`)
+  # ---------------------------------------------------------------
+  producer:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: data_producer/Dockerfile
+    container_name: subway-producer
+    environment:
+      MTA_API_URL: ${MTA_API_URL:-https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs}
+      MTA_API_KEY: ${MTA_API_KEY:-}
+      FETCH_INTERVAL: ${FETCH_INTERVAL:-30}
+      STREAM_NAME: ${STREAM_NAME:-s}
+      MAX_ENTITIES_PER_FETCH: ${MAX_ENTITIES_PER_FETCH:-0}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  consumer:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: consumer_service/Dockerfile
+    container_name: subway-consumer
+    environment:
+      STREAM_NAME: ${STREAM_NAME:-s}
+      CONSUMER_GROUP: ${CONSUMER_GROUP:-subway_group}
+      CONSUMER_NAME: ${CONSUMER_NAME:-consumer_1}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-subway_db}
+      POSTGRES_USER: ${POSTGRES_USER:-subway_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-subway_password}
+      CONSUMER_SERVICE_PORT: 5001
+      AUTOSTART: "true"
+    ports:
+      - "${CONSUMER_SERVICE_PORT:-5001}:5001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  query:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: query_service/Dockerfile
+    container_name: subway-query
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-subway_db}
+      POSTGRES_USER: ${POSTGRES_USER:-subway_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-subway_password}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      QUERY_API_PORT: 5000
+      CACHE_ENABLED: ${CACHE_ENABLED:-true}
+      CACHE_TTL: ${CACHE_TTL:-30}
+    ports:
+      - "${QUERY_API_PORT:-5000}:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
