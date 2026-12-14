@@ -1,306 +1,335 @@
-#  地铁交通状况查询系统 / Subway Traffic Query System
+# TOEFL Study Time Optimization System (toefl-time-strategy)
 
-一个基于**微服务架构**的纽约地铁（MTA）实时交通状况查询系统。系统从 MTA 官方
-GTFS-Realtime 接口获取实时车辆数据，通过 **Redis Stream** 消息队列解耦生产者与消费者，
-由消费者服务将提取后的车辆信息（`trip_id`、`route_id`、`timestamp` 等）持久化到
-**PostgreSQL**，并提供 RESTful **Query API** 供客户端查询实时地铁信息，查询结果使用
-**Redis 缓存**加速，显著降低查询延迟。
+> A TOEFL preparation time allocation engine built on AWS machine learning infrastructure. It trains a base model (section-level learning curves) on cohort data from a large population of test takers and estimates personalized parameters from sparse individual study records. For the remaining preparation period, the engine provides an optimal allocation of study hours across Listening, Speaking, Reading, and Writing (0–30 points per section, 120 points in total), a weekly study plan, predicted score gains, and confidence intervals.
 
-> A real-time subway traffic query system built on a microservice architecture.
-> It fetches GTFS-realtime data from the MTA API, decouples the Data Producer and
-> Data Consumer with a Redis Stream message queue, persists extracted vehicle
-> information into PostgreSQL, and serves it through a RESTful Query API backed
-> by a Redis cache.
+## 1. Core Approach in Three Steps
 
----
+1. **Cohort-based model:** Fit hierarchical learning curves to study-hour and score-gain observations across sections and preparation stages for thousands of students. Estimate each section's asymptotic gain ceiling A_m, half-saturation hours B_m, and proficiency sensitivity γ_m, together with the distribution of latent student learning efficiency r_s ~ N(0, σ_r²).
+2. **Personalized parameters:** Estimate an individual student's latent learning efficiency r̂ and posterior uncertainty from sparse study records using **partial pooling and Laplace approximation**. With fewer individual observations, the estimate shrinks more strongly toward the population mean.
+3. **Water-filling optimization:** Use efficiency coefficients w_m adjusted for personalization and score saturation to allocate the total remaining study hours T across the four sections. Solve the separable concave maximization problem using the KKT water-filling solution, and return the optimal allocation, weekly plan, predicted gains, and 90% confidence intervals.
 
-##  核心特性 / Key Features
-
-| 特性 | 说明 |
-| --- | --- |
-|  微服务架构 | Producer / Consumer / Query API 三个服务职责分离，模块化、易扩展、易维护 |
-|  实时数据采集 | Python 数据生产者抓取 MTA GTFS-Realtime 接口，解析二进制 Protocol Buffer 消息 |
-|  异步解耦 | Redis Stream 作为高性能消息队列，实现生产者和消费者之间的异步通信 |
-|  数据持久化 | Flask 消费者服务持续消费 Redis Stream 消息，将地铁信息（trip_id、route_id、timestamp 等）写入 PostgreSQL |
-|  缓存加速 | Query API 使用 Redis 缓存高频查询结果，降低查询延迟、减轻数据库压力 |
-|  可视化仪表盘 | 内置 Web 仪表盘（`/ui`），实时展示车辆位置、线路与运行状态 |
-|  容器化部署 | docker-compose 一键启动 PostgreSQL + Redis，可选一键启动全部服务 |
-|  开箱即用 | 环境变量集中配置、Makefile 快捷命令、pytest 单元测试 |
-
----
-
-##  系统架构 / Architecture
-
-```
-                    ┌─────────────────────────────────────────────────────┐
-                    │                     MTA API                        │
-                    │      GTFS-Realtime (Protocol Buffer / binary)      │
-                    └───────────────────────┬─────────────────────────────┘
-                                            │ HTTP GET (fetch_interval)
-                                            ▼
-                    ┌─────────────────────────────────────────────────────┐
-                    │              Data Producer (Python)                │
-                    │  拉取并解析 GTFS-Realtime 数据，提取车辆位置字段      │
-                    └───────────────────────┬─────────────────────────────┘
-                                            │ XADD
-                                            ▼
-                    ┌─────────────────────────────────────────────────────┐
-                    │            Redis Stream (消息队列)                  │
-                    │        stream: "s"   group: "subway_group"          │
-                    └───────────────────────┬─────────────────────────────┘
-                                            │ XREADGROUP (消费组)
-                                            ▼
-                    ┌─────────────────────────────────────────────────────┐
-                    │       Data Consumer Service (Flask :5001)          │
-                    │  消费消息 -> 类型转换 -> INSERT -> XACK               │
-                    └───────────────────────┬─────────────────────────────┘
-                                            │ psycopg2
-                                            ▼
-                    ┌─────────────────────────────────────────────────────┐
-                    │            PostgreSQL (subway_positions)           │
-                    │   trip_id / route_id / vehicle_id / lat / lon ...  │
-                    └───────────────────────┬─────────────────────────────┘
-                                            │ SELECT
-                    ┌───────────────────────▼─────────────────────────────┐
-                    │         Query API Service (Flask :5000)            │
-                    │   RESTful API + Redis 缓存 (TTL 30s) + Web 仪表盘   │
-                    └───────────────────────┬─────────────────────────────┘
-                                            │
-                                            ▼
-                                   客户端 / 浏览器 / 移动端
-```
+## 2. Architecture Overview
 
 ```mermaid
 flowchart LR
-    A[MTA GTFS-Realtime API] -->|HTTP + Protobuf| B[Data Producer]
-    B -->|XADD| C[(Redis Stream)]
-    C -->|XREADGROUP| D[Data Consumer Service]
-    D -->|INSERT| E[(PostgreSQL)]
-    E -->|SELECT| F[Query API Service]
-    F -->|缓存读写| C
-    F -->|REST/JSON| G[Client / Dashboard]
+    subgraph Inputs
+        C1[Cohort study data<br/>Cohort CSV / pre-collected data] --> T[Base model training<br/>Block coordinate descent + empirical Bayes]
+        C2[Sparse individual study data<br/>personal_rows] --> P[Personalization<br/>Partial pooling + Laplace approximation]
+    end
+    T --> P
+    P --> O[Water-filling optimization<br/>KKT / bisection for λ + cap clamping]
+    O --> R[Recommendation results<br/>Allocation / weekly plan / confidence intervals]
+    R --> API[FastAPI /v1/*]
+    API --> UI[Web demo interface: web/index.html]
 ```
 
----
+Local workflow: `Training (POST /v1/train) → Personalization + optimization (POST /v1/recommend) → Result rendering (web page)`; AWS deployment workflow: `S3 data → SageMaker training → Lambda model loading + DynamoDB student profiles → Recommendation result persistence`. See [docs/architecture.md](docs/architecture.md) for details.
 
-##  技术栈 / Tech Stack
-
-- **Python 3.10+** — 全部服务使用 Python 开发
-- **Flask** — Consumer 与 Query API 的 Web 框架
-- **requests** — 拉取 MTA API 数据
-- **protobuf / gtfs-realtime-bindings** — 解析 GTFS-Realtime 二进制消息
-- **Redis 7** — Stream 消息队列 + 查询缓存
-- **PostgreSQL 16** — 数据持久化存储
-- **psycopg2** — PostgreSQL 驱动
-- **Docker / docker-compose** — 基础设施与部署
-- **GitHub Actions** — CI 自动测试（`.github/workflows/ci.yml`）
-
----
-
-##  项目结构 / Project Structure
+## 3. Directory Structure
 
 ```
-subway-traffic-query-system/
-├── data_producer/               # 数据生产者服务（抓取 MTA GTFS-Realtime）
-│   ├── config.py                #   环境变量配置
-│   ├── producer.py              #   抓取 -> 解析 Protobuf -> 写入 Redis Stream
-│   └── Dockerfile
-├── consumer_service/            # 数据消费者服务（Redis Stream -> PostgreSQL）
-│   ├── app.py                   #   Flask 控制 API + 后台消费线程
-│   └── Dockerfile
-├── query_service/               # 查询 API 服务（RESTful + Redis 缓存）
-│   ├── app.py                   #   查询端点 + Web 仪表盘 (/ui)
-│   ├── cache.py                 #   Redis 缓存封装
-│   └── Dockerfile
-├── utils/
-│   └── redis_stream_client.py   # Redis Stream / 缓存统一客户端
-├── scripts/
-│   └── read_stream.py           # 调试工具：查看 Redis Stream 内容
-├── tests/                       # pytest 单元测试
-├── docs/
-│   ├── architecture.md          # 架构详解
-│   ├── api.md                   # API 参考文档
-│   └── 地铁交通状况查询系统项目（项目方案）.pdf
-├── database.py                  # PostgreSQL 统一客户端
-├── init_db.py                   # 数据库建表脚本
-├── docker-compose.yml           # PostgreSQL + Redis（+ 可选全部服务）
-├── Makefile                     # 常用开发命令
-├── requirements.txt             # 运行依赖
-├── requirements-dev.txt         # 开发/测试依赖
-├── .env.example                 # 环境变量模板
-└── README.md
+toefl-time-strategy/
+├── README.md                      # Project overview (this file)
+├── pyproject.toml                 # Packaging, dependencies, and CLI entry points: toefl-train / toefl-demo / toefl-serve
+├── requirements.txt               # Core runtime dependencies (numpy/scipy/pandas/pydantic/fastapi/uvicorn/pytest)
+├── src/
+│   └── toefl_ml/                  # Core package (layers: data → models → optimize → api)
+│       ├── config.py              # Global configuration: sections, field names, default limits (40 h/week, section caps, etc.)
+│       ├── data/
+│       │   ├── schema.py          # Data schemas, CSV I/O, validation, and individual data normalization
+│       │   └── dataset.py         # Data preparation: processing pre-collected data (REFERENCE_PARAMS, cohort and individual datasets)
+│       ├── models/
+│       │   ├── base.py            # Base model: hierarchical learning curves, block coordinate descent, empirical Bayes
+│       │   └── personalize.py     # Personalization: partial pooling, Laplace posterior approximation, posterior sampling of r
+│       ├── optimize/
+│       │   └── allocator.py       # Optimal allocation: water-filling (KKT), weekly plans, equal-allocation baseline comparison
+│       ├── api/
+│       │   ├── app.py             # FastAPI application (/v1/health, /v1/model, /v1/train, /v1/recommend) and web UI mounting
+│       │   ├── schemas.py         # Pydantic request/response schemas (TrainRequest / RecommendRequest)
+│       │   └── service.py         # Service orchestration: training and recommendations (shared by local API and AWS Lambda)
+│       └── scripts/
+│           ├── train_local.py     # Local training: prepare/load pre-collected data → train → save artifact and evaluation report
+│           └── run_demo.py        # End-to-end demo: data → training → personalization → optimal allocation across scenarios
+├── aws/
+│   ├── lambda/
+│   │   ├── recommend.py           # Lambda recommendation handler: read S3 model + DynamoDB profile → recommend → persist history
+│   │   ├── train_trigger.py       # Lambda training trigger: API / S3 events / EventBridge schedule → launch SageMaker
+│   │   └── requirements.txt       # Lambda dependencies (boto3 is provided by the runtime)
+│   └── sagemaker/
+│       ├── train.py               # SageMaker script-mode entry point (read SM_CHANNEL_TRAIN, write SM_MODEL_DIR)
+│       └── requirements.txt       # Training container dependencies
+├── web/
+│   └── index.html                 # Single-page demo: train → enter individual data → get recommendations (calls /v1/*)
+├── data/
+│   └── generated/                 # Processed pre-collected demo datasets (excluded via .gitignore)
+│       ├── cohort_demo.csv        # Cohort data (3,000 students by default)
+│       ├── personal_demo.csv      # Demo client study records (client, six sparse observations)
+│       └── reference_params.json  # Reference parameters for validating parameter recovery
+├── artifacts/
+│   └── model.json                 # Trained base model artifact (JSON, loadable by the API)
+└── tests/                         # pytest suite (conftest fixtures and three test modules)
+    ├── conftest.py
+    ├── test_dataset.py            # Data preparation: schemas, score bounds, gain consistency, saturation behavior
+    ├── test_model.py              # Base model fit quality, parameter recovery, personalization shrinkage
+    └── test_allocator.py          # Optimizer: budget utilization, marginal gain equalization, cap clamping, weekly plans
 ```
 
----
+## 4. Quick Start
 
-##  快速开始 / Quick Start
+The following commands use the project's virtual environment `.venv` (already included in the repository).
 
-### 0. 环境要求 / Prerequisites
+### 4.1 Installation
 
-- Python 3.10+
-- Docker + docker-compose（用于启动 Redis 和 PostgreSQL；也可使用本机安装的 Redis/PostgreSQL）
-- 可选：MTA 开发者 API Key（[api.mta.info](https://api.mta.info)，部分接口需要）
-
-### 1. 启动基础设施 / Start infrastructure
+If system pip is unavailable, bootstrap pip using `get-pip.py`:
 
 ```bash
-# 克隆项目后，进入项目目录
-cd subway-traffic-query-system
-
-# 创建并填写环境变量（至少修改 POSTGRES_PASSWORD）
-cp .env.example .env
-
-# 启动 PostgreSQL + Redis
-docker compose up -d
+python3 -m venv --without-pip .venv
+.venv/bin/python /tmp/get-pip.py
 ```
 
-也可以不使用 Docker，直接启动本机的 Redis 与 PostgreSQL：
+In a standard environment, install the dependencies directly:
 
 ```bash
-redis-server --daemonize yes
-# PostgreSQL 需手动创建数据库与用户：
-#   CREATE USER subway_user WITH PASSWORD '...';
-#   CREATE DATABASE subway_db OWNER subway_user;
+pip install -r requirements.txt
 ```
 
-### 2. 安装依赖 / Install dependencies
+Then install the project in editable mode, which also registers the three CLI entry points `toefl-train`, `toefl-demo`, and `toefl-serve`:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements-dev.txt
+.venv/bin/pip install -e .
 ```
 
-> 也可以直接使用 `make setup` 一步完成依赖安装与 `.env` 创建。
+> Tip: If `.venv` already exists, skip environment creation and run `pip install -r requirements.txt` and `pip install -e .` directly.
 
-### 3. 初始化数据库 / Initialize the database
+### 4.2 Run Tests
 
 ```bash
-python init_db.py
-# 输出: Database schema initialized successfully!
+.venv/bin/python -m pytest tests/
 ```
 
-### 4. 启动三个服务 / Run the services
-
-每个服务在**独立的终端**中运行：
+### 4.3 Train the Base Model
 
 ```bash
-# 终端 1：数据生产者（持续拉取 MTA 数据并写入 Redis Stream）
-python -m data_producer.producer
-
-# 终端 2：数据消费者（消费 Redis Stream 并写入 PostgreSQL）
-python -m consumer_service.app
-
-# 终端 3：查询 API（RESTful 接口 + 仪表盘）
-python -m query_service.app
+.venv/bin/python -m toefl_ml.scripts.train_local --n-students 3000
 ```
 
->  快速验证：先执行 `python -m data_producer.producer --once` 拉取一批数据，
-> 再查看 `python scripts/read_stream.py` 确认消息已进入 Redis Stream。
+Process pre-collected cohort data for 3,000 students and train the base model. The model is saved to `artifacts/model.json`, and the evaluation report is saved to `artifacts/training_report.json`. An existing CSV can also be loaded:
 
-### 5. 验证 / Verify
+```bash
+.venv/bin/python -m toefl_ml.scripts.train_local --cohort data/generated/cohort_demo.csv
+```
 
-| 地址 | 说明 |
+### 4.4 Run the End-to-End Demo
+
+```bash
+.venv/bin/python -m toefl_ml.scripts.run_demo
+# Optional arguments: --n-students 5000 --weeks 4 --hours 20
+```
+
+The demo prints the following in sequence: data preparation → base model fitting (R²/RMSE and section-level A/B/γ) → personalization (r̂, σ_post, shrinkage) → optimal allocation table (current scores / allocated hours / predicted gains / marginal gains / weekly hours) → 90% confidence intervals.
+
+### 4.5 Launch the API and Web Demo
+
+```bash
+.venv/bin/python -m toefl_ml.api.app
+```
+
+After launching the application, open **http://127.0.0.1:8000/** (FastAPI documentation is available at http://127.0.0.1:8000/docs). The web interface workflow is as follows (button labels are translated here):
+
+1. **① Base model training:** Select pre-collected data or upload a cohort CSV, then click "Train Base Model."
+2. **② Personalization and recommendations:** Enter the proficiency level (1–6), remaining weeks, weekly study hours, and current section scores. Optionally click "Load Example Data" to load the demo individual records, then click "Get Optimal Allocation."
+3. **③④ Results:** View a bar chart of the optimal allocation across sections, a weekly study plan, 90% confidence intervals for predicted gains, personalized parameters (r̂ / σ_post / shrinkage), and advisory messages.
+
+## 5. API Reference
+
+| Endpoint | Method | Purpose | Description |
+| --- | --- | --- | --- |
+| `/v1/health` | GET | Health check | Returns `status`, `model_loaded`, `model_fingerprint`, and `artifact` |
+| `/v1/model` | GET | Inspect the base model | Returns model parameters in JSON (section-level A/B/γ, σ_r, σ_Δ, etc.); returns 404 if the model has not been trained |
+| `/v1/train` | POST | Train the base model | Request body: `TrainRequest`; supports pre-collected data, inline rows, or a local CSV; returns a training summary with status 201 (`s3_uri` is not implemented in the local API and returns 501; AWS uses the SageMaker training channel) |
+| `/v1/recommend` | POST | Personalized recommendations | Request body: `RecommendRequest`; returns allocations, weekly plans, confidence intervals, and related results |
+
+### 5.1 POST /v1/recommend — Example Request
+
+```json
+{
+  "level": 4,
+  "remaining_weeks": 6,
+  "hours_per_week": 20,
+  "max_hours_per_week": 40,
+  "caps_per_week": null,
+  "current_scores": {
+    "listening": 27.98,
+    "speaking": 18.0,
+    "reading": 29.97,
+    "writing": 20.33
+  },
+  "personal_rows": [
+    {"module": "reading",   "stage": 1, "stage_weeks": 2, "hours": 14.34, "score_before": 19.0,  "score_after": 25.66},
+    {"module": "listening", "stage": 1, "stage_weeks": 2, "hours": 16.49, "score_before": 18.36, "score_after": 25.45},
+    {"module": "writing",   "stage": 1, "stage_weeks": 2, "hours": 9.38,  "score_before": 16.67, "score_after": 20.33},
+    {"module": "reading",   "stage": 2, "stage_weeks": 2, "hours": 23.0,  "score_before": 25.66, "score_after": 29.19},
+    {"module": "listening", "stage": 2, "stage_weeks": 2, "hours": 16.87, "score_before": 25.45, "score_after": 27.98},
+    {"module": "reading",   "stage": 3, "stage_weeks": 3, "hours": 26.61, "score_before": 29.19, "score_after": 29.97}
+  ],
+  "seed": 0
+}
+```
+
+### 5.2 POST /v1/recommend — Example Response
+
+The following is the actual output obtained by invoking `recommend_service` with the model artifact bundled in the repository (`artifacts/model.json`) and the request above (the warning message is translated into English):
+
+```json
+{
+  "personal_params": {
+    "r_hat": 0.6091,
+    "sigma_r_post": 0.02138,
+    "shrinkage": 0.9963,
+    "n_obs": 6,
+    "level": 4.0,
+    "a_effective": {
+      "listening": 12.7282,
+      "speaking": 9.2073,
+      "reading": 12.9956,
+      "writing": 11.3464
+    }
+  },
+  "current_scores": {
+    "listening": 27.98,
+    "speaking": 18.0,
+    "reading": 29.97,
+    "writing": 20.33
+  },
+  "remaining_weeks": 6.0,
+  "budget_hours": 120.0,
+  "allocation": {
+    "hours": {
+      "listening": 9.11,
+      "speaking": 55.43,
+      "reading": 0.0,
+      "writing": 55.46
+    },
+    "gains": {
+      "listening": 0.81,
+      "speaking": 7.4,
+      "reading": 0.0,
+      "writing": 7.53
+    },
+    "marginals": {
+      "listening": 0.0575,
+      "speaking": 0.0575,
+      "reading": 0.003,
+      "writing": 0.0575
+    },
+    "total_hours": 120.0,
+    "total_gain": 15.73,
+    "baseline_hours": {
+      "listening": 30.0,
+      "speaking": 30.0,
+      "reading": 30.0,
+      "writing": 30.0
+    },
+    "baseline_gain": 12.78,
+    "improvement_vs_baseline": 2.96,
+    "budget_unused": 0.0,
+    "lambda_star": 0.057522
+  },
+  "schedule_per_week": {
+    "listening": 1.52,
+    "speaking": 9.24,
+    "reading": 0.0,
+    "writing": 9.24
+  },
+  "schedule_total_per_week": 20.0,
+  "confidence": {
+    "total_gain": {"p5": 15.24, "p50": 15.72, "p95": 16.27},
+    "per_module": {
+      "listening": {"p5": 0.78, "p50": 0.81, "p95": 0.84},
+      "speaking": {"p5": 7.17, "p50": 7.39, "p95": 7.65},
+      "reading": {"p5": 0.0, "p50": 0.0, "p95": 0.0},
+      "writing": {"p5": 7.29, "p50": 7.52, "p95": 7.79}
+    }
+  },
+  "model_fingerprint": "c524759ebb94",
+  "warnings": [
+    "Sections ['listening', 'reading'] are already close to full marks (≥27), leaving very little room for improvement. Allocating substantial additional study time to these sections is not recommended."
+  ]
+}
+```
+
+> Numerical values depend on the current model artifact (`model_fingerprint` changes after retraining). The response field structure matches the implementation of `recommend_service` in `service.py`.
+
+## 6. AWS Deployment Overview
+
+The `aws/` directory contains a complete one-command deployment solution:
+
+| Path | Description |
 | --- | --- |
-| http://localhost:5000/ | Query API 服务信息 |
-| http://localhost:5000/ui | Web 仪表盘（实时车辆位置） |
-| http://localhost:5000/api/v1/positions/latest | 最新车辆位置 JSON |
-| http://localhost:5000/api/v1/routes | 线路列表 |
-| http://localhost:5001/health | 消费者服务健康检查 |
-| http://localhost:5001/status | 消费者工作线程状态 |
+| `aws/cloudformation/infrastructure.yaml` | CloudFormation template (22 resources: S3 data lake and model buckets, DynamoDB student and recommendation tables, IAM roles, two Lambda functions, API Gateway, and EventBridge scheduled retraining) |
+| `aws/deploy/deploy.sh` | One-command deployment script: package Lambda functions (dependencies + `src/toefl_ml` service package) → upload deployment packages → `cloudformation deploy` → upload sample data → print API URL |
+| `aws/lambda/recommend.py` | Recommendation handler: read S3 model + DynamoDB profile → reuse the local `recommend_service` implementation → persist results in the history table |
+| `aws/lambda/train_trigger.py` | Training trigger: S3 upload events / API / EventBridge schedule → launch a SageMaker Training Job |
+| `aws/sagemaker/train.py` | SageMaker script-mode training entry point (read `SM_CHANNEL_TRAIN`, write `SM_MODEL_DIR`) |
+| `aws/scripts/upload_student.py` | Write student profiles (proficiency level + individual study records) to DynamoDB |
+| `aws/scripts/publish_model.py` | Extract the training artifact `model.tar.gz` and publish it as `model/model.json` for the recommendation Lambda function |
 
-###  一键容器化运行 / Run everything in Docker
+**Training → deployment → invocation workflow:**
 
-```bash
-docker compose --profile app up -d --build
-```
+1. Deploy: Run `bash aws/deploy/deploy.sh` (AWS credentials must already be configured). The script creates or updates the stack and prints the API URL and bucket names.
+2. Upload data: Upload the cohort CSV to the data lake bucket (default key: `cohort/cohort.csv`) and use `upload_student.py` to write student profiles.
+3. Trigger training: An S3 event generated by uploading the cohort CSV (or the `/v1/train` API endpoint or the monthly EventBridge schedule) invokes `train_trigger`, which launches a SageMaker Training Job with the `train` input channel (one `ml.m5.large` instance, network isolation enabled).
+4. Publish the model: After training, SageMaker packages `model.json` into `model.tar.gz` and uploads it to `model-output/`. Run `aws/scripts/publish_model.py --bucket <model-bucket>` to extract and publish it to `model/model.json`.
+5. Invoke recommendations: The client sends `POST /v1/recommend` through API Gateway (with `student_id` in the request body). Lambda retrieves the student profile, loads the model, performs personalization and water-filling allocation, writes the results to `toefl_recommendations`, and returns the response.
 
-该命令会依次启动 PostgreSQL、Redis、Producer、Consumer 与 Query API 五个容器。
-（Producer 容器会持续向 MTA 拉取数据；Consumer 容器已设置 `AUTOSTART=true`，
-启动后会自动开始消费消息，无需手动干预。）
+## 7. Model and Algorithm Overview
 
----
+**Learning curve (base model)** — for section m, student s, and preparation stage k:
 
-##  API 参考 / API Reference
+$$\Delta_{s,m,k} = A_m \cdot \exp\big(r_s + \gamma_m (\text{level}_s - \text{level\_center})\big) \cdot \ln\Big(1 + \frac{h_{s,m,k}}{B_m}\Big) \cdot \Big(1 - \frac{s_{s,m,k}}{C_m}\Big) + \varepsilon$$
 
-完整文档见 [docs/api.md](docs/api.md)。常用端点示例：
+In short, the score gain over a single stage equals the section's asymptotic gain ceiling × individual learning efficiency × proficiency adjustment × logarithmic return on study hours × a saturation discount as the score approaches full marks, plus noise. Fitting uses **block coordinate descent** (closed-form ordinary least squares through the origin for the student step and L-BFGS-B for the section step) and **empirical Bayes** to estimate σ_r and σ_Δ.
 
-```bash
-# 最新 20 条车辆位置
-curl "http://localhost:5000/api/v1/positions/latest?limit=20"
+**Personalization (partial pooling)** — posterior mode and Laplace approximation for an individual student:
 
-# 按线路查询（如 A 线）
-curl "http://localhost:5000/api/v1/positions/route/A?limit=50"
+$$r̂ = \arg\max_r \log P(r \mid \text{individual data}, \text{model}), \qquad \sigma_{\text{post}}^2 = \frac{1}{\sum_k \frac{(\partial \mu_k / \partial r)^2}{\sigma_\Delta^2} + \frac{1}{\sigma_r^2}}$$
 
-# 按时间范围查询（ISO 时间或 Unix 时间戳）
-curl "http://localhost:5000/api/v1/positions/time-range?start=2026-06-07T00:00:00&end=2026-06-07T23:59:59"
+With fewer individual observations, the posterior is pulled more strongly toward the population mean (shrinkage). With more observations, the estimate approaches the individual-data maximum likelihood estimate (MLE).
 
-# 线路列表
-curl "http://localhost:5000/api/v1/routes"
+**Optimal allocation (water-filling optimization):**
 
-# 数据库统计
-curl "http://localhost:5000/api/v1/stats"
-```
+$$\max \sum_m w_m \ln\Big(1 + \frac{t_m}{B_m}\Big) \quad \text{s.t.} \quad \sum_m t_m \le T,\ t_m \ge 0,\ t_m \le cap_m$$
 
----
+Here, $w_m = A'_m(1 - s_m / C_m)$ is the efficiency coefficient adjusted for personalization and score saturation. The KKT conditions yield the water-filling solution $t_m(\lambda) = \max(0, w_m/\lambda - B_m)$. Bisection is used to find the water level λ, with iterative clamping when section caps apply.
 
-##  配置说明 / Configuration
+See [docs/architecture.md](docs/architecture.md) for detailed derivations and implementation.
 
-所有配置通过环境变量管理（参见 [.env.example](.env.example)），核心变量：
+## 8. Testing and Demo Output
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `MTA_API_URL` | MTA NYCT Subway Realtime 地址 | GTFS-Realtime 数据源 |
-| `FETCH_INTERVAL` | `30` | 生产者抓取间隔（秒） |
-| `STREAM_NAME` | `s` | Redis Stream 名称（生产者/消费者共用） |
-| `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` | Redis 连接 |
-| `POSTGRES_HOST` / `PORT` / `DB` / `USER` / `PASSWORD` | — | PostgreSQL 连接 |
-| `QUERY_API_PORT` | `5000` | Query API 端口 |
-| `CONSUMER_SERVICE_PORT` | `5001` | Consumer 服务端口 |
-| `CACHE_ENABLED` / `CACHE_TTL` | `true` / `30` | 查询缓存开关与过期时间（秒） |
+**Tests** (`.venv/bin/python -m pytest tests/`, three test modules):
 
----
+| Test File | Coverage |
+| --- | --- |
+| `test_dataset.py` | Completeness of the pre-collected data schema; scores within [0,30]; `improvement = score_after − score_before`; increasing score gains with study hours and saturation behavior; rejection of invalid sections; sparsity of individual data |
+| `test_model.py` | Successful fitting and reasonable metrics (RMSE < 1.5, R² > 0.5, σ_r ∈ (0.1, 0.8)); fitted parameters close to `REFERENCE_PARAMS` (log-scale tolerance); section difficulty ordering (Reading is easier to improve); predicted gains approaching zero near full marks; r̂=0 and posterior equal to prior without individual data; r̂ converging to the true r=0.6 with sufficient data; consistent JSON model serialization and deserialization |
+| `test_allocator.py` | Full budget utilization without caps; equal marginal gains at the optimum; cap compliance with remaining hours recorded as `budget_unused`; zero-budget behavior; allocation of a small budget entirely to the best section; monotonic gains with budget; outperformance of the equal-allocation baseline; weekly scheduling and compression logic; deterministic results |
 
-##  测试 / Testing
+**Demo output** (`run_demo`) prints four stages in sequence:
 
-```bash
-make test        # 等价于: python -m pytest -v
-make compile     # 编译检查所有 Python 文件
-```
+1. `[1/4] Data`: Number of cohort students and data rows, number of individual records, and number of sections covered.
+2. `[2/4] Base Model`: R², RMSE, σ_r, and section-level A (asymptotic ceiling), B (half-saturation hours), and γ (proficiency sensitivity).
+3. `[3/4] Personalization`: Individual r̂, posterior standard deviation σ_post, shrinkage, number of observations, and the learning efficiency multiplier relative to the population mean of 0 (exp(r̂)).
+4. `[4/4] Optimal Allocation`: Current scores / allocated hours / predicted gains / marginal gains / weekly hours by section, total predicted score gain, comparison with the equal-allocation baseline, optimization benefit, and a 90% interval for total score gain (p5/p50/p95) based on 2,000 posterior samples.
 
-测试覆盖：GTFS-Realtime 字段提取、Redis Stream 字段序列化、数据库时间工具函数、
-消费者类型转换等纯逻辑（无需真实 Redis / PostgreSQL 即可运行）。
+## 9. Roadmap
 
----
+- **Real-world data integration:** The current implementation uses pre-collected data (the reference relationships in `REFERENCE_PARAMS` in `data/dataset.py`) to validate the end-to-end pipeline. As more real-world study records become available, CSV files conforming to `COHORT_COLUMNS` can seamlessly replace the training input (local `--cohort` / API `rows` / AWS S3 + SageMaker).
+- **XGBoost baseline comparison:** Use gradient-boosted trees as a nonlinear baseline and compare RMSE/R² and recommendation gains against the hierarchical learning curve model to evaluate the sample-efficiency benefits of the structured functional prior.
+- **Full Bayesian inference with MCMC:** Replace the current Laplace approximation (Gaussian posterior) for personalization with full posterior sampling using NUTS/HMC to obtain more accurate confidence intervals at a higher computational cost.
+- **A/B validation:** Use equal allocation (`allocation.baseline_hours`) as the control group to evaluate the total score improvement achieved by water-filling recommendations in real-world test preparation (`improvement_vs_baseline`).
+- Other directions: expanded multi-level features, model version management and online updates, rolling weekly retraining, robustness to anomalous individual data, multilingual support, and mobile integration.
 
-##  常见问题 / Troubleshooting
+## Reference Documentation
 
-- **Producer 报 `HTTPError: 403`**：MTA 部分接口需要 API Key，在 `.env` 中配置 `MTA_API_KEY`。
-- **Consumer 启动后没有数据入库**：确认 Producer 已在运行，并调用
-  `curl -X POST http://localhost:5001/start` 启动消费线程。
-- **查询接口报数据库连接错误**：确认 PostgreSQL 已启动、`python init_db.py` 已执行、
-  `.env` 中的账号密码正确。
-- **端口被占用**：5000/5001 分别用于 Query API 与 Consumer，可在 `.env` 中修改。
-
----
-
-##  后续规划 / Roadmap
-
-- [ ] 增加 TripUpdates / ServiceAlerts 数据类型的采集与查询
-- [ ] 基于经纬度的实时地图可视化
-- [ ] 查询接口接入 Swagger/OpenAPI 文档
-- [ ] 消息补偿机制：消费失败消息重试与死信队列
-- [ ] 接入真实 MTA 数据后的集成测试（需要 API Key 与 Redis/PostgreSQL 环境）
-
->  CI 已内置：推送或提 PR 时，GitHub Actions 会自动在 Python 3.10/3.11/3.12
-> 上运行单元测试（见 `.github/workflows/ci.yml`）。
-
----
-
-##  许可证 / License
-
-[MIT](LICENSE)
-
----
-
-*本系统为个人学习项目，数据来源于 [MTA GTFS-Realtime](https://new.mta.info/developers)，仅供学习研究使用。*
+- [docs/architecture.md](docs/architecture.md) — Detailed architecture and algorithm design (mathematical modeling, AWS components, data flow).
+- [docs/data_schema.md](docs/data_schema.md) — Data field specifications (CSV schemas, pre-collected data processing, cohort vs. individual data).
